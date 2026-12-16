@@ -591,7 +591,8 @@ static void processUsbKeyboard(uint8_t modifier, const uint8_t *keycode) {
     for (int i = 0; i < 6; i++) {
         if (keycode[i] != 0 && keycode[i] != 0x47) usbKeys[out++] = keycode[i];
     }
-    sendMergedKeyboardBle();
+        sendMergedKeyboardBle();
+}
 }
 
 static void processUsbMouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
