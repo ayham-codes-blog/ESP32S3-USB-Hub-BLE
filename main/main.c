@@ -185,6 +185,145 @@ static const uint8_t font5x7[][5] = {
     {0x3E,0x41,0x49,0x49,0x7A},{0x7F,0x08,0x08,0x08,0x7F},{0x00,0x41,0x7F,0x41,0x00},
     {0x20,0x40,0x41,0x3F,0x01},{0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},
     {0x7F,0x02,0x0C,0x02,0x7F},{0x7F,0x04,0x08,0x10,0x7F},{0x3E,0x41,0x41,0x41,0x3E},
+    {127,9,9,9,6},{62,65,81,33,94},{127,9,25,41,70},
+    {70,73,73,73,49},{1,1,127,1,1},{63,64,64,64,63},
+    {31,32,64,32,31},{63,64,56,64,63},{99,20,8,20,99},
+    {7,8,112,8,7},{97,81,73,69,67},{0,127,65,65,0},
+    {2,4,8,16,32},{0,65,65,127,0},{4,2,1,2,4},
+    {64,64,64,64,64},{0,1,2,4,0},{32,84,84,84,120},
+    {127,72,68,68,56},{56,68,68,68,32},{56,68,68,72,127},
+    {56,84,84,84,24},{8,126,9,1,2},{12,82,82,82,62},
+    {127,8,4,4,120},{0,68,125,64,0},{32,64,68,61,0},
+    {127,16,40,68,0},{0,65,127,64,0},{124,4,24,4,120},
+    {124,8,4,4,120},{56,68,68,68,56},{124,20,20,20,8},
+    {8,20,20,24,124},{124,8,4,4,8},{72,84,84,84,32},
+    {4,63,68,64,32},{60,64,64,32,124},{28,32,64,32,28},
+    {60,64,48,64,60},{68,40,16,40,68},{12,80,80,80,60},
+    {68,100,84,76,68},{0,8,54,65,0},{0,0,127,0,0},
+    {0,65,54,8,0}
+};
+static void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale) {
+    if (c < 32 || c > 125) c = '?';
+    const uint8_t *glyph = font5x7[c - 32];
+    uint16_t w = 6 * scale;
+    uint16_t h = 7 * scale;
+    uint16_t fgSwap = (fg >> 8) | (fg << 8);
+    uint16_t bgSwap = (bg >> 8) | (bg << 8);
+    static uint16_t charBuf[12 * 14];
+    for (int row = 0; row < 7; row++) {
+        for (int sy = 0; sy < scale; sy++) {
+            int py = row * scale + sy;
+            for (int col = 0; col < 6; col++) {
+                bool on = (col < 5) && ((glyph[col] & (1 << row)) != 0);
+                uint16_t pxColor = on ? fgSwap : bgSwap;
+                for (int sx = 0; sx < scale; sx++) {
+                    charBuf[py * w + (col * scale + sx)] = pxColor;
+                }
+            }
+        }
+    }
+    lcd_set_window(x, y, x + w - 1, y + h - 1);
+    lcd_data((uint8_t *)charBuf, w * h * 2);
+}
+
+static void lcd_draw_str(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale) {
+    while (*s) {
+        lcd_draw_char(x, y, *s++, fg, bg, scale);
+        x += 6 * scale;
+    }
+}
+
+static void lcd_init(void) {
+    gpio_set_direction(LCD_PIN_DC, GPIO_MODE_OUTPUT);
+    gpio_set_direction(LCD_PIN_RST, GPIO_MODE_OUTPUT);
+
+    ledc_timer_config_t ledc_timer = {
+        .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_8_BIT,
+        .timer_num = LEDC_TIMER_0, .freq_hz = 44100, .clk_cfg = LEDC_AUTO_CLK
+    };
+    ledc_timer_config(&ledc_timer);
+    ledc_channel_config_t ledc_channel = {
+        .gpio_num = LCD_PIN_BL, .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0, .duty = 160, .hpoint = 0
+    };
+    ledc_channel_config(&ledc_channel);
+
+    spi_bus_config_t buscfg = {
+        .mosi_io_num = LCD_PIN_MOSI, .miso_io_num = -1, .sclk_io_num = LCD_PIN_SCLK,
+        .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = 320 * 2 * 8
+    };
+    spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
+
+    spi_device_interface_config_t devcfg = {
+        .clock_speed_hz = 40 * 1000 * 1000, .mode = 0, .spics_io_num = -1, .queue_size = 7
+    };
+    spi_bus_add_device(SPI2_HOST, &devcfg, &lcd_spi);
+
+    gpio_set_level(LCD_PIN_RST, 0); vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(LCD_PIN_RST, 1); vTaskDelay(pdMS_TO_TICKS(120));
+
+    lcd_cmd(0x11); vTaskDelay(pdMS_TO_TICKS(120));
+    uint8_t madctl = 0x28;
+    lcd_cmd(0x36); lcd_data(&madctl, 1);
+    uint8_t pixfmt = 0x55;
+    lcd_cmd(0x3A); lcd_data(&pixfmt, 1);
+    lcd_cmd(0x29);
+}
+
+static void drawStatusScreen(bool keepAwake) {
+    screenSleeping = false;
+    wakeTimerMs = now_ms();
+    lcd_set_backlight(160);
+    lcd_fill_rect(0, 0, 320, 240, 0x0000);
+
+    lcd_fill_rect(0, 0, 320, 36, 0x000F);
+    lcd_draw_str(16, 11, "USB HUB + 2P BLE BRIDGE", 0xFFFF, 0x000F, 2);
+
+    bool btConn = bleConnected;
+    lastBleConn = btConn;
+    lastUsbActive = usbActive;
+    lastPadType = padType;
+
+    lcd_draw_str(18, 50, btConn ? "BT : CONNECTED" : "BT : Waiting...",
+                 btConn ? 0x07E0 : 0xFD20, 0x0000, 2);
+    lcd_draw_str(18, 80, usbActive ? "P1 : USB HUB / HID ON" : "P1 : USB Hub Ready",
+                 usbActive ? 0x07E0 : 0x07FF, 0x0000, 2);
+
+    if (padType == 1)      lcd_draw_str(18, 110, "P2 : PS1 (IJKL + 7890)", 0x07E0, 0x0000, 2);
+    else if (padType == 2) lcd_draw_str(18, 110, "P2 : SEGA (IJKL + ;'.,)", 0x07E0, 0x0000, 2);
+    else                   lcd_draw_str(18, 110, "P2 : No Pad Connected", 0x7BEF, 0x0000, 2);
+
+    lcd_fill_rect(16, 145, 288, 1, 0x7BEF);
+    lcd_draw_str(18, 156, keepAwake ? "Screen Locked ON (ScrollLock to sleep)" : "Auto-sleep in 3s (ScrollLock to wake)",
+                 0xFFE0, 0x0000, 1);
+    lcd_draw_str(18, 182, "Screen : ScrollLock | SEL+TRI | MODE+X", 0xC618, 0x0000, 1);
+    lcd_draw_str(18, 200, "Menu   : Ctrl+Alt+Esc | SEL+ST+L1+R1", 0xC618, 0x0000, 1);
+    lcd_draw_str(18, 218, "Sega Menu: START+MODE+A+C", 0xC618, 0x0000, 1);
+}
+
+static void toggleScreenManual(void) {
+    if (screenSleeping) {
+        manualWake = true;
+        drawStatusScreen(true);
+    } else {
+        manualWake = false;
+        screenSleeping = true;
+        lcd_set_backlight(0);
+    }
+}
+
+static void returnToBootMenu(void) {
+    const esp_partition_t *bootMenu = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, "boot-menu");
+    if (bootMenu != NULL) {
+        lcd_set_backlight(220);
+        lcd_fill_rect(0, 0, 320, 240, 0x0000);
+        lcd_draw_str(20, 105, "Returning to Menu...", 0x07FF, 0x0000, 2);
+        vTaskDelay(pdMS_TO_TICKS(250));
+        esp_ota_set_boot_partition(bootMenu);
+        esp_restart();
+    }
+}
 // NimBLE Composite HID Descriptor: Report ID 1 = Keyboard (8B), Report ID 2 = Mouse (4B), Report ID 3 = Consumer Control (2B)
 static const uint8_t hid_report_map[] = {
     // Keyboard (Report ID 1)
