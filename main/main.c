@@ -408,7 +408,7 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                     { 0 }
                 }
             },
-            {
+                        {
                 .uuid = BLE_UUID16_DECLARE(0x2A4D), .access_cb = gatt_chr_access,
                 .val_handle = &mouseInputHandle, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
                 .descriptors = (struct ble_gatt_dsc_def[]) {
@@ -416,6 +416,9 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                     { 0 }
                 }
             },
+            { 0 }
+        }
+    },
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = BLE_UUID16_DECLARE(0x180A),
@@ -454,10 +457,6 @@ static void sendMergedKeyboardBle(void) {
 static void sendMouseBle(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
     if (!bleConnected || !mouseNotifyEnabled || bleConnHandle == BLE_HS_CONN_HANDLE_NONE) return;
     uint8_t rep[4] = { buttons & 0x07, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel };
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(rep, 4);
-    if (om) ble_gatts_notify_custom(bleConnHandle, mouseInputHandle, om);
-}
-    uint8_t rep[4] = { buttons & 0x03, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel };
     struct os_mbuf *om = ble_hs_mbuf_from_flat(rep, 4);
     if (om) ble_gatts_notify_custom(bleConnHandle, mouseInputHandle, om);
 }
@@ -589,7 +588,7 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
         if (params.proto == HID_PROTOCOL_KEYBOARD || len == 8) {
             kb_dev_handle = hid_device_handle;
             if (len >= 8) processUsbKeyboard(data[0], &data[2]);
-        }         } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
+             } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
             if (len >= 5) {
                 // Report ID at data[0], Buttons at data[1], X at data[2], Y at data[3], Wheel at data[4]
                 processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[3], (int8_t)data[4]);
