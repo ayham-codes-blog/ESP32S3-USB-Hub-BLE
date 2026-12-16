@@ -605,34 +605,48 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
 
     if (event == HID_HOST_INTERFACE_EVENT_INPUT_REPORT) {
         hid_host_device_get_raw_input_report_data(hid_device_handle, data, sizeof(data), &len);
-        if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE && params.proto == HID_PROTOCOL_KEYBOARD && len >= 8) {
+        if (params.proto == HID_PROTOCOL_KEYBOARD) {
+            if (len == 8) {
+                processUsbKeyboard(data[0], &data[2]);
+            } else if (len == 9 && data[0] == 0x01) {
+                processUsbKeyboard(data[1], &data[3]);
+            }
+        } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
+            if (len == 4) {
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
+            } else if (len == 5) {
+                // Keep wheel at data[4] (working scroll wheel position!)
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[4]);
+            } else if (len == 6) {
+                // 16-bit X/Y mouse: [buttons, X_low, X_high, Y_low, Y_high, wheel]
+                int16_t rawX = (int16_t)(data[1] | (data[2] << 8));
+                int16_t rawY = (int16_t)(data[3] | (data[4] << 8));
+                int8_t dx = (rawX > 127) ? 127 : ((rawX < -127) ? -127 : (int8_t)rawX);
+                int8_t dy = (rawY > 127) ? 127 : ((rawY < -127) ? -127 : (int8_t)rawY);
+                processUsbMouse(data[0], dx, dy, (int8_t)data[5]);
+            } else if (len >= 7) {
+                // Report ID + 16-bit X/Y mouse: [id, buttons, X_low, X_high, Y_low, Y_high, wheel]
+                int16_t rawX = (int16_t)(data[2] | (data[3] << 8));
+                int16_t rawY = (int16_t)(data[4] | (data[5] << 8));
+                int8_t dx = (rawX > 127) ? 127 : ((rawX < -127) ? -127 : (int8_t)rawX);
+                int8_t dy = (rawY > 127) ? 127 : ((rawY < -127) ? -127 : (int8_t)rawY);
+                processUsbMouse(data[1], dx, dy, (int8_t)data[6]);
+            } else {
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
+            }
+        } else if (len == 8) {
             processUsbKeyboard(data[0], &data[2]);
-             } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
-         if (len == 4) {
-             processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
-         } else if (len == 5) {
-             processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[3], (int8_t)data[4]);
-         } else if (len == 6) {
-             processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[3], (int8_t)data[5]);
-         } else if (len >= 7) {
-             processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[4], (int8_t)data[6]);
-         } else {
-             processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
-         }
-     }
+        }
+    } else if (event == HID_HOST_INTERFACE_EVENT_DISCONNECTED) {
+        hid_host_device_close(hid_device_handle);
+    }
+}
 
 static void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
                                   const hid_host_driver_event_t event, void *arg) {
     if (event == HID_HOST_DRIVER_EVENT_CONNECTED) {
         const hid_host_device_config_t cfg = { .callback = hid_host_interface_callback, .callback_arg = NULL };
         if (hid_host_device_open(hid_device_handle, &cfg) == ESP_OK) {
-            hid_host_dev_params_t params;
-            if (hid_host_device_get_params(hid_device_handle, &params) == ESP_OK) {
-                if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE && params.proto == HID_PROTOCOL_KEYBOARD) {
-                    hid_class_request_set_protocol(hid_device_handle, HID_REPORT_PROTOCOL_BOOT);
-                    hid_class_request_set_idle(hid_device_handle, 0, 0);
-                }
-            }
             hid_host_device_start(hid_device_handle);
             usbActive = true;
         }
