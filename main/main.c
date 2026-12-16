@@ -614,25 +614,21 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
                 } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
             if (len == 4) {
                 processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
-            } else if (len == 5 || len == 6) {
-                // 12-bit packed X/Y mouse: [buttons, X_low, (Y_low<<4)|X_high, Y_high, wheel, ...]
-                int16_t rawX = (int16_t)(data[1] | ((data[2] & 0x0F) << 8));
-                if (rawX & 0x0800) rawX |= 0xF000;
-                int16_t rawY = (int16_t)(((data[2] >> 4) & 0x0F) | (data[3] << 4));
-                if (rawY & 0x0800) rawY |= 0xF000;
+                        } else if (len == 5 || len == 6) {
+                // True 16-bit signed X/Y mouse: [buttons, X_low, X_high, Y_low, Y_high, wheel]
+                int16_t rawX = (int16_t)((uint16_t)data[1] | ((uint16_t)data[2] << 8));
+                int16_t rawY = (int16_t)((uint16_t)data[3] | ((uint16_t)data[4] << 8));
                 int8_t dx = (rawX > 127) ? 127 : ((rawX < -127) ? -127 : (int8_t)rawX);
                 int8_t dy = (rawY > 127) ? 127 : ((rawY < -127) ? -127 : (int8_t)rawY);
                 int8_t wheel = (len == 6) ? (int8_t)data[5] : (int8_t)data[4];
                 processUsbMouse(data[0], dx, dy, wheel);
             } else if (len >= 7) {
-                int16_t rawX = (int16_t)(data[2] | ((data[3] & 0x0F) << 8));
-                if (rawX & 0x0800) rawX |= 0xF000;
-                int16_t rawY = (int16_t)(((data[3] >> 4) & 0x0F) | (data[4] << 4));
-                if (rawY & 0x0800) rawY |= 0xF000;
+                int16_t rawX = (int16_t)((uint16_t)data[2] | ((uint16_t)data[3] << 8));
+                int16_t rawY = (int16_t)((uint16_t)data[4] | ((uint16_t)data[5] << 8));
                 int8_t dx = (rawX > 127) ? 127 : ((rawX < -127) ? -127 : (int8_t)rawX);
                 int8_t dy = (rawY > 127) ? 127 : ((rawY < -127) ? -127 : (int8_t)rawY);
                 processUsbMouse(data[1], dx, dy, (int8_t)data[6]);
-            } else {
+        } else {
                 processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
                         }
         } else if (len == 8) {
