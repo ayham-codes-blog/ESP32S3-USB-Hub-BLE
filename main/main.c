@@ -9,6 +9,7 @@
 #include "esp_partition.h"
 #include "esp_mac.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "driver/ledc.h"
@@ -28,15 +29,12 @@
 void ble_store_config_init(void);
 #include "store/config/ble_store_config.h"
 
-
-// ILI9341 Pins (CS-less, SPI_MODE 0, Landscape Rotation 3)
 #define LCD_PIN_MOSI 12
 #define LCD_PIN_SCLK 48
 #define LCD_PIN_DC   47
 #define LCD_PIN_RST  3
 #define LCD_PIN_BL   39
 
-// Shared PS1 + Sega Controller Pins
 #define PIN_PSX_DAT  15
 #define PIN_PSX_CMD  16
 #define PIN_PSX_ATT  17
@@ -77,7 +75,6 @@ static bool lastUsbActive = false;
 static volatile bool bleConnected = false;
 static bool lastBleConn = false;
 static uint16_t bleConnHandle = BLE_HS_CONN_HANDLE_NONE;
-#include "nvs.h"
 
 static uint16_t kbInputHandle = 0;
 static uint16_t mouseInputHandle = 0;
@@ -132,7 +129,6 @@ static void restore_hub_bond_from_nvs(void) {
 static uint32_t now_ms(void) {
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 }
-// Minimal Lightweight ILI9341 Driver (Zero extra RAM, fast SPI)
 static void lcd_cmd(uint8_t cmd) {
     gpio_set_level(LCD_PIN_DC, 0);
     spi_transaction_t t = { .length = 8, .tx_buffer = &cmd };
@@ -172,227 +168,24 @@ static void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16
     }
 }
 
-// Compact 5x7 ASCII Font for Status Dashboard
 static const uint8_t font5x7[][5] = {
-    {0x00,0x00,0x00,0x00,0x00}, // ' ' (32)
-    {0x00,0x00,0x5F,0x00,0x00}, // !
-    {0x00,0x07,0x00,0x07,0x00}, // "
-    {0x14,0x7F,0x14,0x7F,0x14}, // #
-    {0x24,0x2A,0x7F,0x2A,0x12}, // $
-    {0x23,0x13,0x08,0x64,0x62}, // %
-    {0x36,0x49,0x55,0x22,0x50}, // &
-    {0x00,0x05,0x03,0x00,0x00}, // '
-    {0x00,0x1C,0x22,0x41,0x00}, // (
-    {0x00,0x41,0x22,0x1C,0x00}, // )
-    {0x14,0x08,0x3E,0x08,0x14}, // *
-    {0x08,0x08,0x3E,0x08,0x08}, // +
-    {0x00,0x50,0x30,0x00,0x00}, // ,
-    {0x08,0x08,0x08,0x08,0x08}, // -
-    {0x00,0x60,0x60,0x00,0x00}, // .
-    {0x20,0x10,0x08,0x04,0x02}, // /
-    {0x3E,0x51,0x49,0x45,0x3E}, // 0
-    {0x00,0x42,0x7F,0x40,0x00}, // 1
-    {0x42,0x61,0x51,0x49,0x46}, // 2
-    {0x21,0x41,0x45,0x4B,0x31}, // 3
-    {0x18,0x14,0x12,0x7F,0x10}, // 4
-    {0x27,0x45,0x45,0x45,0x39}, // 5
-    {0x3C,0x4A,0x49,0x49,0x30}, // 6
-    {0x01,0x71,0x09,0x05,0x03}, // 7
-    {0x36,0x49,0x49,0x49,0x36}, // 8
-    {0x06,0x49,0x49,0x29,0x1E}, // 9
-    {0x00,0x36,0x36,0x00,0x00}, // :
-    {0x00,0x56,0x36,0x00,0x00}, // ;
-    {0x08,0x14,0x22,0x41,0x00}, // <
-    {0x14,0x14,0x14,0x14,0x14}, // =
-    {0x00,0x41,0x22,0x14,0x08}, // >
-    {0x02,0x01,0x51,0x09,0x06}, // ?
-    {0x32,0x49,0x79,0x41,0x3E}, // @
-    {0x7E,0x11,0x11,0x11,0x7E}, // A
-    {0x7F,0x49,0x49,0x49,0x36}, // B
-    {0x3E,0x41,0x41,0x41,0x22}, // C
-    {0x7F,0x41,0x41,0x22,0x1C}, // D
-    {0x7F,0x49,0x49,0x49,0x41}, // E
-    {0x7F,0x09,0x09,0x09,0x01}, // F
-    {0x3E,0x41,0x49,0x49,0x7A}, // G
-    {0x7F,0x08,0x08,0x08,0x7F}, // H
-    {0x00,0x41,0x7F,0x41,0x00}, // I
-    {0x20,0x40,0x41,0x3F,0x01}, // J
-    {0x7F,0x08,0x14,0x22,0x41}, // K
-    {0x7F,0x40,0x40,0x40,0x40}, // L
-    {0x7F,0x02,0x0C,0x02,0x7F}, // M
-    {0x7F,0x04,0x08,0x10,0x7F}, // N
-    {0x3E,0x41,0x41,0x41,0x3E}, // O
-    {0x7F,0x09,0x09,0x09,0x06}, // P
-    {0x3E,0x41,0x51,0x21,0x5E}, // Q
-    {0x7F,0x09,0x19,0x29,0x46}, // R
-    {0x46,0x49,0x49,0x49,0x31}, // S
-    {0x01,0x01,0x7F,0x01,0x01}, // T
-    {0x3F,0x40,0x40,0x40,0x3F}, // U
-    {0x1F,0x20,0x40,0x20,0x1F}, // V
-    {0x3F,0x40,0x38,0x40,0x3F}, // W
-    {0x63,0x14,0x08,0x14,0x63}, // X
-    {0x07,0x08,0x70,0x08,0x07}, // Y
-    {0x61,0x51,0x49,0x45,0x43}, // Z
-    {0x00,0x7F,0x41,0x41,0x00}, // [
-    {0x02,0x04,0x08,0x10,0x20}, // backslash
-    {0x00,0x41,0x41,0x7F,0x00}, // ]
-    {0x04,0x02,0x01,0x02,0x04}, // ^
-    {0x40,0x40,0x40,0x40,0x40}, // _
-    {0x00,0x01,0x02,0x04,0x00}, // `
-    {0x20,0x54,0x54,0x54,0x78}, // a
-    {0x7F,0x48,0x44,0x44,0x38}, // b
-    {0x38,0x44,0x44,0x44,0x20}, // c
-    {0x38,0x44,0x44,0x48,0x7F}, // d
-    {0x38,0x54,0x54,0x54,0x18}, // e
-    {0x08,0x7E,0x09,0x01,0x02}, // f
-    {0x0C,0x52,0x52,0x52,0x3E}, // g
-    {0x7F,0x08,0x04,0x04,0x78}, // h
-    {0x00,0x44,0x7D,0x40,0x00}, // i
-    {0x20,0x40,0x44,0x3D,0x00}, // j
-    {0x7F,0x10,0x28,0x44,0x00}, // k
-    {0x00,0x41,0x7F,0x40,0x00}, // l
-    {0x7C,0x04,0x18,0x04,0x78}, // m
-    {0x7C,0x08,0x04,0x04,0x78}, // n
-    {0x38,0x44,0x44,0x44,0x38}, // o
-    {0x7C,0x14,0x14,0x14,0x08}, // p
-    {0x08,0x14,0x14,0x18,0x7C}, // q
-    {0x7C,0x08,0x04,0x04,0x08}, // r
-    {0x48,0x54,0x54,0x54,0x20}, // s
-    {0x04,0x3F,0x44,0x40,0x20}, // t
-    {0x3C,0x40,0x40,0x20,0x7C}, // u
-    {0x1C,0x20,0x40,0x20,0x1C}, // v
-    {0x3C,0x40,0x30,0x40,0x3C}, // w
-    {0x44,0x28,0x10,0x28,0x44}, // x
-    {0x0C,0x50,0x50,0x50,0x3C}, // y
-    {0x44,0x64,0x54,0x4C,0x44}, // z
-    {0x00,0x08,0x36,0x41,0x00}, // {
-    {0x00,0x00,0x7F,0x00,0x00}, // |
-    {0x00,0x41,0x36,0x08,0x00}  // }
-};
-
-static void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale) {
-    if (c < 32 || c > 125) c = '?';
-    const uint8_t *glyph = font5x7[c - 32];
-    uint16_t w = 6 * scale;
-    uint16_t h = 7 * scale;
-    uint16_t fgSwap = (fg >> 8) | (fg << 8);
-    uint16_t bgSwap = (bg >> 8) | (bg << 8);
-    static uint16_t charBuf[12 * 14]; // Max scale = 2 (12x14 pixels)
-    for (int row = 0; row < 7; row++) {
-        for (int sy = 0; sy < scale; sy++) {
-            int py = row * scale + sy;
-            for (int col = 0; col < 6; col++) {
-                bool on = (col < 5) && ((glyph[col] & (1 << row)) != 0);
-                uint16_t pxColor = on ? fgSwap : bgSwap;
-                for (int sx = 0; sx < scale; sx++) {
-                    charBuf[py * w + (col * scale + sx)] = pxColor;
-                }
-            }
-        }
-    }
-    lcd_set_window(x, y, x + w - 1, y + h - 1);
-    lcd_data((uint8_t *)charBuf, w * h * 2);
-}
-
-static void lcd_draw_str(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale) {
-    while (*s) {
-        lcd_draw_char(x, y, *s++, fg, bg, scale);
-        x += 6 * scale;
-    }
-}
-
-static void lcd_init(void) {
-    gpio_set_direction(LCD_PIN_DC, GPIO_MODE_OUTPUT);
-    gpio_set_direction(LCD_PIN_RST, GPIO_MODE_OUTPUT);
-
-    ledc_timer_config_t ledc_timer = {
-        .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_8_BIT,
-        .timer_num = LEDC_TIMER_0, .freq_hz = 44100, .clk_cfg = LEDC_AUTO_CLK
-    };
-    ledc_timer_config(&ledc_timer);
-    ledc_channel_config_t ledc_channel = {
-        .gpio_num = LCD_PIN_BL, .speed_mode = LEDC_LOW_SPEED_MODE,
-        .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0, .duty = 160, .hpoint = 0
-    };
-    ledc_channel_config(&ledc_channel);
-
-    spi_bus_config_t buscfg = {
-        .mosi_io_num = LCD_PIN_MOSI, .miso_io_num = -1, .sclk_io_num = LCD_PIN_SCLK,
-        .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = 320 * 2 * 8
-    };
-    spi_bus_initialize(SPI2_HOST, &buscfg, SPI_DMA_CH_AUTO);
-
-    spi_device_interface_config_t devcfg = {
-        .clock_speed_hz = 40 * 1000 * 1000, .mode = 0, .spics_io_num = -1, .queue_size = 7
-    };
-    spi_bus_add_device(SPI2_HOST, &devcfg, &lcd_spi);
-
-    gpio_set_level(LCD_PIN_RST, 0); vTaskDelay(pdMS_TO_TICKS(20));
-    gpio_set_level(LCD_PIN_RST, 1); vTaskDelay(pdMS_TO_TICKS(120));
-
-    lcd_cmd(0x11); vTaskDelay(pdMS_TO_TICKS(120));
-    uint8_t madctl = 0x28; // Landscape Rotation 3 (right-side up!)
-    lcd_cmd(0x36); lcd_data(&madctl, 1);
-    uint8_t pixfmt = 0x55; // 16-bit RGB565
-    lcd_cmd(0x3A); lcd_data(&pixfmt, 1);
-    lcd_cmd(0x29);
-}
-
-static void drawStatusScreen(bool keepAwake) {
-    screenSleeping = false;
-    wakeTimerMs = now_ms();
-    lcd_set_backlight(160);
-    lcd_fill_rect(0, 0, 320, 240, 0x0000);
-
-    lcd_fill_rect(0, 0, 320, 36, 0x000F);
-    lcd_draw_str(16, 11, "USB HUB + 2P BLE BRIDGE", 0xFFFF, 0x000F, 2);
-
-    bool btConn = bleConnected;
-    lastBleConn = btConn;
-    lastUsbActive = usbActive;
-    lastPadType = padType;
-
-    lcd_draw_str(18, 50, btConn ? "BT : CONNECTED" : "BT : Waiting...",
-                 btConn ? 0x07E0 : 0xFD20, 0x0000, 2);
-    lcd_draw_str(18, 80, usbActive ? "P1 : USB HUB / HID ON" : "P1 : USB Hub Ready",
-                 usbActive ? 0x07E0 : 0x07FF, 0x0000, 2);
-
-    if (padType == 1)      lcd_draw_str(18, 110, "P2 : PS1 (IJKL + 7890)", 0x07E0, 0x0000, 2);
-    else if (padType == 2) lcd_draw_str(18, 110, "P2 : SEGA (IJKL + ;'.,)", 0x07E0, 0x0000, 2);
-    else                   lcd_draw_str(18, 110, "P2 : No Pad Connected", 0x7BEF, 0x0000, 2);
-
-    lcd_fill_rect(16, 145, 288, 1, 0x7BEF);
-    lcd_draw_str(18, 156, keepAwake ? "Screen Locked ON (ScrollLock to sleep)" : "Auto-sleep in 3s (ScrollLock to wake)",
-                 0xFFE0, 0x0000, 1);
-    lcd_draw_str(18, 182, "Screen : ScrollLock | SEL+TRI | MODE+X", 0xC618, 0x0000, 1);
-    lcd_draw_str(18, 200, "Menu   : Ctrl+Alt+Esc | SEL+ST+L1+R1", 0xC618, 0x0000, 1);
-    lcd_draw_str(18, 218, "Sega Menu: START+MODE+A+C", 0xC618, 0x0000, 1);
-}
-
-static void toggleScreenManual(void) {
-    if (screenSleeping) {
-        manualWake = true;
-        drawStatusScreen(true);
-    } else {
-        manualWake = false;
-        screenSleeping = true;
-        lcd_set_backlight(0);
-    }
-}
-
-static void returnToBootMenu(void) {
-    const esp_partition_t *bootMenu = esp_partition_find_first(
-        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, "boot-menu");
-    if (bootMenu != NULL) {
-        lcd_set_backlight(220);
-        lcd_fill_rect(0, 0, 320, 240, 0x0000);
-        lcd_draw_str(20, 105, "Returning to Menu...", 0x07FF, 0x0000, 2);
-        vTaskDelay(pdMS_TO_TICKS(250));
-        esp_ota_set_boot_partition(bootMenu);
-        esp_restart();
-    }
-}
-// NimBLE Composite HID Descriptor: Report ID 1 = Keyboard (8B), Report ID 2 = Mouse (4B: btn, dx, dy, wheel)
+    {0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x5F,0x00,0x00},{0x00,0x07,0x00,0x07,0x00},
+    {0x14,0x7F,0x14,0x7F,0x14},{0x24,0x2A,0x7F,0x2A,0x12},{0x23,0x13,0x08,0x64,0x62},
+    {0x36,0x49,0x55,0x22,0x50},{0x00,0x05,0x03,0x00,0x00},{0x00,0x1C,0x22,0x41,0x00},
+    {0x00,0x41,0x22,0x1C,0x00},{0x14,0x08,0x3E,0x08,0x14},{0x08,0x08,0x3E,0x08,0x08},
+    {0x00,0x50,0x30,0x00,0x00},{0x08,0x08,0x08,0x08,0x08},{0x00,0x60,0x60,0x00,0x00},
+    {0x20,0x10,0x08,0x04,0x02},{0x3E,0x51,0x49,0x45,0x3E},{0x00,0x42,0x7F,0x40,0x00},
+    {0x42,0x61,0x51,0x49,0x46},{0x21,0x41,0x45,0x4B,0x31},{0x18,0x14,0x12,0x7F,0x10},
+    {0x27,0x45,0x45,0x45,0x39},{0x3C,0x4A,0x49,0x49,0x30},{0x01,0x71,0x09,0x05,0x03},
+    {0x36,0x49,0x49,0x49,0x36},{0x06,0x49,0x49,0x29,0x1E},{0x00,0x36,0x36,0x00,0x00},
+    {0x00,0x56,0x36,0x00,0x00},{0x08,0x14,0x22,0x41,0x00},{0x14,0x14,0x14,0x14,0x14},
+    {0x00,0x41,0x22,0x14,0x08},{0x02,0x01,0x51,0x09,0x06},{0x32,0x49,0x79,0x41,0x3E},
+    {0x7E,0x11,0x11,0x11,0x7E},{0x7F,0x49,0x49,0x49,0x36},{0x3E,0x41,0x41,0x41,0x22},
+    {0x7F,0x41,0x41,0x22,0x1C},{0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},
+    {0x3E,0x41,0x49,0x49,0x7A},{0x7F,0x08,0x08,0x08,0x7F},{0x00,0x41,0x7F,0x41,0x00},
+    {0x20,0x40,0x41,0x3F,0x01},{0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},
+    {0x7F,0x02,0x0C,0x02,0x7F},{0x7F,0x04,0x08,0x10,0x7F},{0x3E,0x41,0x41,0x41,0x3E},
+// NimBLE Composite HID Descriptor: Report ID 1 = Keyboard (8B), Report ID 2 = Mouse (4B), Report ID 3 = Consumer Control (2B)
 static const uint8_t hid_report_map[] = {
     // Keyboard (Report ID 1)
     0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,
@@ -442,7 +235,8 @@ static int gatt_chr_access(uint16_t conn_handle, uint16_t attr_handle,
     }
     if (uuid16 == 0x2A4D) {
         uint8_t zero[8] = {0};
-        return os_mbuf_append(ctxt->om, zero, (attr_handle == kbInputHandle) ? 8 : 4) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        uint16_t rlen = (attr_handle == kbInputHandle) ? 8 : ((attr_handle == mouseInputHandle) ? 4 : 2);
+        return os_mbuf_append(ctxt->om, zero, rlen) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     return 0;
 }
@@ -452,7 +246,8 @@ static int gatt_dsc_access(uint16_t conn_handle, uint16_t attr_handle,
     const uint8_t *ref = (const uint8_t *)arg;
     return os_mbuf_append(ctxt->om, ref, 2) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
-static const uint8_t pnp_id_val[7]  = { 0x02, 0xE5, 0x02, 0xCD, 0xAB, 0x01, 0x00 }; // USB Vendor Espressif
+
+static const uint8_t pnp_id_val[7]  = { 0x02, 0xE5, 0x02, 0xCD, 0xAB, 0x01, 0x00 };
 static const uint8_t batt_lvl_val   = 100;
 
 static int dev_info_access(uint16_t conn_handle, uint16_t attr_handle,
@@ -462,6 +257,7 @@ static int dev_info_access(uint16_t conn_handle, uint16_t attr_handle,
     if (uuid16 == 0x2A19) return os_mbuf_append(ctxt->om, &batt_lvl_val, 1) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
     return 0;
 }
+
 static const struct ble_gatt_svc_def gatt_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -487,6 +283,14 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                     { 0 }
                 }
             },
+            {
+                .uuid = BLE_UUID16_DECLARE(0x2A4D), .access_cb = gatt_chr_access,
+                .val_handle = &consumerInputHandle, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
+                .descriptors = (struct ble_gatt_dsc_def[]) {
+                    { .uuid = BLE_UUID16_DECLARE(0x2908), .att_flags = BLE_ATT_F_READ, .access_cb = gatt_dsc_access, .arg = (void *)rep_ref_cs },
+                    { 0 }
+                }
+            },
             { 0 }
         }
     },
@@ -507,15 +311,6 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
         }
     },
     { 0 }
-            {
-                .uuid = BLE_UUID16_DECLARE(0x2A4D), .access_cb = gatt_chr_access,
-                .val_handle = &consumerInputHandle, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
-                .descriptors = (struct ble_gatt_dsc_def[]) {
-                    { .uuid = BLE_UUID16_DECLARE(0x2908), .att_flags = BLE_ATT_F_READ, .access_cb = gatt_dsc_access, .arg = (void *)rep_ref_cs },
-                    { 0 }
-                }
-            },
-            { 0 }
 };
 static void sendMergedKeyboardBle(void) {
     if (!bleConnected || !kbNotifyEnabled || bleConnHandle == BLE_HS_CONN_HANDLE_NONE) return;
@@ -571,10 +366,11 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
             bleConnected = false;
             kbNotifyEnabled = false;
             mouseNotifyEnabled = false;
+            consumerNotifyEnabled = false;
             bleConnHandle = BLE_HS_CONN_HANDLE_NONE;
             ble_start_adv();
             break;
-         case BLE_GAP_EVENT_SUBSCRIBE:
+        case BLE_GAP_EVENT_SUBSCRIBE:
             if (event->subscribe.attr_handle == kbInputHandle) kbNotifyEnabled = event->subscribe.cur_notify;
             if (event->subscribe.attr_handle == mouseInputHandle) mouseNotifyEnabled = event->subscribe.cur_notify;
             if (event->subscribe.attr_handle == consumerInputHandle) consumerNotifyEnabled = event->subscribe.cur_notify;
@@ -584,7 +380,7 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
                 save_hub_bond_to_nvs();
             }
             break;
-                case BLE_GAP_EVENT_ADV_COMPLETE:
+        case BLE_GAP_EVENT_ADV_COMPLETE:
             ble_start_adv();
             break;
         case BLE_GAP_EVENT_REPEAT_PAIRING: {
@@ -630,8 +426,7 @@ static void nimble_host_task(void *param) {
     nimble_port_run();
     nimble_port_freertos_deinit();
 }
-static hid_host_device_handle_t kb_dev_handle = NULL;
-static uint8_t kbLedState = 0;
+
 static void processUsbKeyboard(uint8_t modifier, const uint8_t *keycode) {
     usbActive = true;
     bool ctrl = (modifier & 0x11) != 0;
@@ -670,7 +465,6 @@ static void processUsbMouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel)
     }
 }
 
-
 static void hid_host_interface_callback(hid_host_device_handle_t hid_device_handle,
                                         const hid_host_interface_event_t event, void *arg) {
     uint8_t data[64] = {0};
@@ -679,7 +473,6 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
     hid_host_device_get_params(hid_device_handle, &params);
 
     if (event == HID_HOST_INTERFACE_EVENT_INPUT_REPORT) {
-        if (event == HID_HOST_INTERFACE_EVENT_INPUT_REPORT) {
         hid_host_device_get_raw_input_report_data(hid_device_handle, data, sizeof(data), &len);
         if (params.proto == HID_PROTOCOL_KEYBOARD || len == 8) {
             kb_dev_handle = hid_device_handle;
@@ -696,7 +489,7 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
     } else if (event == HID_HOST_INTERFACE_EVENT_DISCONNECTED) {
         if (hid_device_handle == kb_dev_handle) kb_dev_handle = NULL;
         hid_host_device_close(hid_device_handle);
-        }
+    }
 }
 
 static void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
@@ -706,7 +499,6 @@ static void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
         if (hid_host_device_open(hid_device_handle, &cfg) == ESP_OK) {
             hid_host_dev_params_t params;
             if (hid_host_device_get_params(hid_device_handle, &params) == ESP_OK) {
-                // Force Boot Protocol ONLY on keyboard (never on mouse, so scroll wheel stays active!)
                 if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE && params.proto == HID_PROTOCOL_KEYBOARD) {
                     hid_class_request_set_protocol(hid_device_handle, HID_REPORT_PROTOCOL_BOOT);
                     hid_class_request_set_idle(hid_device_handle, 0, 0);
@@ -724,7 +516,6 @@ static void usb_lib_task(void *arg) {
         usb_host_lib_handle_events(portMAX_DELAY, &flags);
     }
 }
-
 static void setPsxPinModes(void) {
     gpio_set_direction(PIN_PSX_DAT, GPIO_MODE_INPUT);
     gpio_set_pull_mode(PIN_PSX_DAT, GPIO_PULLUP_ONLY);
@@ -835,7 +626,7 @@ static bool trySegaPoll(void) {
         btnX = !gpio_get_level(PIN_PSX_ATT); mode = !gpio_get_level(PIN_PSX_CLK);
     }
 
-        uint16_t m = 0;
+    uint16_t m = 0;
     if (up1) m |= BTN_UP;
     if (down1) m |= BTN_DOWN;
     if (left1) m |= BTN_LEFT;
@@ -891,7 +682,6 @@ void app_main(void) {
 
     lcd_init();
 
-        // Start NimBLE HID (RAM-only bonding via CONFIG_BT_NIMBLE_NVS_PERSIST=n -> never unpairs 0x4C0000!)
     nimble_port_init();
     ble_hs_cfg.sync_cb = ble_on_sync;
     ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
@@ -904,49 +694,52 @@ void app_main(void) {
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_gatts_count_cfg(gatt_svcs);
-ble_gatts_add_svcs(gatt_svcs);
-ble_svc_gap_device_name_set("ESP32 USB Hub BLE");
-nimble_port_freertos_init(nimble_host_task);
-// Start Native ESP-IDF USB Host with USB 2.0 Hub Support
-const usb_host_config_t host_cfg = { .skip_phy_setup = false, .intr_flags = ESP_INTR_FLAG_LEVEL1 };
-if (usb_host_install(&host_cfg) == ESP_OK) {
-xTaskCreatePinnedToCore(usb_lib_task, "usb_lib", 4096, NULL, 2, NULL, 0);
-const hid_host_driver_config_t hid_cfg = {
-.create_background_task = true, .task_priority = 5,
-.stack_size = 4096, .core_id = 0, .callback = hid_host_device_event, .callback_arg = NULL
-};
-hid_host_install(&hid_cfg);
-}
-pollController();
-drawStatusScreen(false);
-while (1) {
-if (menuReturnRequested) { menuReturnRequested = false; returnToBootMenu(); }
-if (screenToggleRequested) { screenToggleRequested = false; toggleScreenManual(); }
-if (bleConnected != lastBleConn || usbActive != lastUsbActive) {
-manualWake = false;
-drawStatusScreen(false);
-if (ledUpdatePending && kb_dev_handle != NULL) {
-ledUpdatePending = false;
-hid_class_request_set_report(kb_dev_handle, HID_REPORT_TYPE_OUTPUT, 0, &kbLedState, 1);
-}
-if (!screenSleeping && !manualWake && (now_ms() - wakeTimerMs > 3000)) {
-screenSleeping = true;
-lcd_set_backlight(0);
-}
-int curPad = pollController();
-if (curPad != lastPadType) {
-manualWake = false;
-drawStatusScreen(false);
-}
-if (curPad > 0) {
-if ((btnCurr & BTN_SELECT) && (btnCurr & BTN_TRIANGLE) && !(btnPrev & BTN_TRIANGLE)) toggleScreenManual();
-bool exitPsx = (curPad == 1 && (btnCurr & (BTN_SELECT|BTN_START|BTN_L1|BTN_R1)) == (BTN_SELECT|BTN_START|BTN_L1|BTN_R1));
-bool exitSega = (curPad == 2 && (btnCurr & (BTN_SELECT|BTN_START|BTN_CROSS|BTN_SQUARE)) == (BTN_SELECT|BTN_START|BTN_CROSS|BTN_SQUARE));
-if (exitPsx || exitSega) returnToBootMenu();
-syncPadKeys(btnCurr32);
-} else {
-syncPadKeys(0);
-}
-vTaskDelay(pdMS_TO_TICKS(10));
-}
+    ble_gatts_add_svcs(gatt_svcs);
+    ble_svc_gap_device_name_set("ESP32 USB Hub BLE");
+    nimble_port_freertos_init(nimble_host_task);
+
+    const usb_host_config_t host_cfg = { .skip_phy_setup = false, .intr_flags = ESP_INTR_FLAG_LEVEL1 };
+    if (usb_host_install(&host_cfg) == ESP_OK) {
+        xTaskCreatePinnedToCore(usb_lib_task, "usb_lib", 4096, NULL, 2, NULL, 0);
+        const hid_host_driver_config_t hid_cfg = {
+            .create_background_task = true, .task_priority = 5,
+            .stack_size = 4096, .core_id = 0, .callback = hid_host_device_event, .callback_arg = NULL
+        };
+        hid_host_install(&hid_cfg);
+    }
+
+    pollController();
+    drawStatusScreen(false);
+
+    while (1) {
+        if (menuReturnRequested) { menuReturnRequested = false; returnToBootMenu(); }
+        if (screenToggleRequested) { screenToggleRequested = false; toggleScreenManual(); }
+        if (bleConnected != lastBleConn || usbActive != lastUsbActive) {
+            manualWake = false;
+            drawStatusScreen(false);
+        }
+        if (ledUpdatePending && kb_dev_handle != NULL) {
+            ledUpdatePending = false;
+            hid_class_request_set_report(kb_dev_handle, HID_REPORT_TYPE_OUTPUT, 0, &kbLedState, 1);
+        }
+        if (!screenSleeping && !manualWake && (now_ms() - wakeTimerMs > 3000)) {
+            screenSleeping = true;
+            lcd_set_backlight(0);
+        }
+        int curPad = pollController();
+        if (curPad != lastPadType) {
+            manualWake = false;
+            drawStatusScreen(false);
+        }
+        if (curPad > 0) {
+            if ((btnCurr & BTN_SELECT) && (btnCurr & BTN_TRIANGLE) && !(btnPrev & BTN_TRIANGLE)) toggleScreenManual();
+            bool exitPsx = (curPad == 1 && (btnCurr & (BTN_SELECT|BTN_START|BTN_L1|BTN_R1)) == (BTN_SELECT|BTN_START|BTN_L1|BTN_R1));
+            bool exitSega = (curPad == 2 && (btnCurr & (BTN_SELECT|BTN_START|BTN_CROSS|BTN_SQUARE)) == (BTN_SELECT|BTN_START|BTN_CROSS|BTN_SQUARE));
+            if (exitPsx || exitSega) returnToBootMenu();
+            syncPadKeys(btnCurr32);
+        } else {
+            syncPadKeys(0);
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
 }
