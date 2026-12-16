@@ -436,6 +436,9 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                 .val_handle = &kbInputHandle, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
                 .descriptors = (struct ble_gatt_dsc_def[]) {
                     { .uuid = BLE_UUID16_DECLARE(0x2908), .att_flags = BLE_ATT_F_READ, .access_cb = gatt_dsc_access, .arg = (void *)rep_ref_kb },
+                    { 0 }
+                }
+            },
             {
                 .uuid = BLE_UUID16_DECLARE(0x2A4D), .access_cb = gatt_chr_access,
                 .val_handle = &mouseInputHandle, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
