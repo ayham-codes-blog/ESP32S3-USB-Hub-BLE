@@ -345,12 +345,6 @@ static const uint8_t hid_report_map[] = {
     0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
     0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
     0xC0, 0xC0,
-    // Consumer Control (Report ID 3 -> Android Home Screen on Middle Wheel Click)
-    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01,
-    0x85, 0x03,
-    0x19, 0x00, 0x2A, 0x3C, 0x02, 0x15, 0x00, 0x26, 0x3C, 0x02,
-    0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
-    0xC0
 };
 
 static const uint8_t hid_info_val[4] = { 0x11, 0x01, 0x00, 0x03 };
@@ -422,17 +416,6 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                     { 0 }
                 }
             },
-            {
-                .uuid = BLE_UUID16_DECLARE(0x2A4D), .access_cb = gatt_chr_access,
-                .val_handle = &consumerInputHandle, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
-                .descriptors = (struct ble_gatt_dsc_def[]) {
-                    { .uuid = BLE_UUID16_DECLARE(0x2908), .att_flags = BLE_ATT_F_READ, .access_cb = gatt_dsc_access, .arg = (void *)rep_ref_cs },
-                    { 0 }
-                }
-            },
-            { 0 }
-        }
-    },
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = BLE_UUID16_DECLARE(0x180A),
@@ -468,22 +451,12 @@ static void sendMergedKeyboardBle(void) {
     if (om) ble_gatts_notify_custom(bleConnHandle, kbInputHandle, om);
 }
 
-static void sendHomeBle(bool pressed) {
-    if (!bleConnected || !consumerNotifyEnabled || bleConnHandle == BLE_HS_CONN_HANDLE_NONE) return;
-    uint16_t usage = pressed ? 0x0223 : 0x0000; // 0x0223 = AC Home
-    uint8_t rep[2] = { (uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8) };
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(rep, 2);
-    if (om) ble_gatts_notify_custom(bleConnHandle, consumerInputHandle, om);
-}
-
 static void sendMouseBle(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
     if (!bleConnected || !mouseNotifyEnabled || bleConnHandle == BLE_HS_CONN_HANDLE_NONE) return;
-    static bool prevWheelBtn = false;
-    bool wheelBtn = (buttons & 0x04) != 0;
-    if (wheelBtn != prevWheelBtn) {
-        prevWheelBtn = wheelBtn;
-        sendHomeBle(wheelBtn);
-    }
+    uint8_t rep[4] = { buttons & 0x07, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel };
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(rep, 4);
+    if (om) ble_gatts_notify_custom(bleConnHandle, mouseInputHandle, om);
+}
     uint8_t rep[4] = { buttons & 0x03, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel };
     struct os_mbuf *om = ble_hs_mbuf_from_flat(rep, 4);
     if (om) ble_gatts_notify_custom(bleConnHandle, mouseInputHandle, om);
@@ -616,13 +589,14 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
         if (params.proto == HID_PROTOCOL_KEYBOARD || len == 8) {
             kb_dev_handle = hid_device_handle;
             if (len >= 8) processUsbKeyboard(data[0], &data[2]);
-        } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
-            if (len == 4) {
-                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
-            } else if (len == 5) {
+        }         } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
+            if (len >= 5) {
+                // Report ID at data[0], Buttons at data[1], X at data[2], Y at data[3], Wheel at data[4]
                 processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[3], (int8_t)data[4]);
+            } else if (len == 4) {
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
             } else {
-                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (len >= 6) ? (int8_t)data[5] : 0);
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
             }
         }
     } else if (event == HID_HOST_INTERFACE_EVENT_DISCONNECTED) {
