@@ -238,13 +238,26 @@ static const uint8_t font5x7[][5] = {
 static void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg, uint8_t scale) {
     if (c < 32 || c > 125) c = '?';
     const uint8_t *glyph = font5x7[c - 32];
-    for (int col = 0; col < 5; col++) {
-        uint8_t line = glyph[col];
-        for (int row = 0; row < 7; row++) {
-            uint16_t color = (line & (1 << row)) ? fg : bg;
-            lcd_fill_rect(x + col * scale, y + row * scale, scale, scale, color);
+    uint16_t w = 6 * scale;
+    uint16_t h = 7 * scale;
+    uint16_t fgSwap = (fg >> 8) | (fg << 8);
+    uint16_t bgSwap = (bg >> 8) | (bg << 8);
+    static uint16_t charBuf[12 * 14]; // Max scale = 2 (12x14 pixels)
+    for (int row = 0; row < 7; row++) {
+        for (int sy = 0; sy < scale; sy++) {
+            int py = row * scale + sy;
+            for (int col = 0; col < 6; col++) {
+                bool on = (col < 5) && ((glyph[col] & (1 << row)) != 0);
+                uint16_t pxColor = on ? fgSwap : bgSwap;
+                for (int sx = 0; sx < scale; sx++) {
+                    charBuf[py * w + (col * scale + sx)] = pxColor;
+                }
+            }
         }
     }
+    lcd_set_window(x, y, x + w - 1, y + h - 1);
+    lcd_data((uint8_t *)charBuf, w * h * 2);
+}
     lcd_fill_rect(x + 5 * scale, y, scale, 7 * scale, bg);
 }
 
@@ -285,7 +298,7 @@ static void lcd_init(void) {
     gpio_set_level(LCD_PIN_RST, 1); vTaskDelay(pdMS_TO_TICKS(120));
 
     lcd_cmd(0x11); vTaskDelay(pdMS_TO_TICKS(120));
-    uint8_t madctl = 0xE8; // Landscape Rotation 3 (BGR)
+    uint8_t madctl = 0x28; // Landscape Rotation 3 (right-side up!)
     lcd_cmd(0x36); lcd_data(&madctl, 1);
     uint8_t pixfmt = 0x55; // 16-bit RGB565
     lcd_cmd(0x3A); lcd_data(&pixfmt, 1);
@@ -769,11 +782,15 @@ void app_main(void) {
 
     lcd_init();
 
-    // Start NimBLE HID (No bonding -> never unpairs 0x4C0000!)
+        // Start NimBLE HID (RAM-only bonding via CONFIG_BT_NIMBLE_NVS_PERSIST=n -> never unpairs 0x4C0000!)
     nimble_port_init();
     ble_hs_cfg.sync_cb = ble_on_sync;
-    ble_hs_cfg.sm_bonding = 0;
-    ble_hs_cfg.sm_sc = 0;
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_gatts_count_cfg(gatt_svcs);
