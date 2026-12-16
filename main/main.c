@@ -350,7 +350,6 @@ static const uint8_t hid_report_map[] = {
 static const uint8_t hid_info_val[4] = { 0x11, 0x01, 0x00, 0x03 };
 static const uint8_t rep_ref_kb[2]   = { 0x01, 0x01 };
 static const uint8_t rep_ref_ms[2]   = { 0x02, 0x01 };
-static const uint8_t rep_ref_cs[2]   = { 0x03, 0x01 };
 static uint8_t hid_proto_mode = 1;
 static uint8_t hid_ctrl_point = 0;
 
