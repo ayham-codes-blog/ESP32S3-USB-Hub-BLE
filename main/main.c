@@ -634,9 +634,8 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
                 processUsbMouse(data[1], dx, dy, (int8_t)data[6]);
             } else {
                 processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
-            }
-}
-} else if (len == 8) {
+                        }
+        } else if (len == 8) {
             processUsbKeyboard(data[0], &data[2]);
         }
     } else if (event == HID_HOST_INTERFACE_EVENT_DISCONNECTED) {
