@@ -25,6 +25,8 @@
 #include "host/util/util.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
+void ble_store_config_init(void);
+#include "store/config/ble_store_config.h"
 
 
 // ILI9341 Pins (CS-less, SPI_MODE 0, Landscape Rotation 3)
@@ -410,7 +412,16 @@ static int gatt_dsc_access(uint16_t conn_handle, uint16_t attr_handle,
     const uint8_t *ref = (const uint8_t *)arg;
     return os_mbuf_append(ctxt->om, ref, 2) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
+static const uint8_t pnp_id_val[7]  = { 0x02, 0xE5, 0x02, 0xCD, 0xAB, 0x01, 0x00 }; // USB Vendor Espressif
+static const uint8_t batt_lvl_val   = 100;
 
+static int dev_info_access(uint16_t conn_handle, uint16_t attr_handle,
+                           struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    uint16_t uuid16 = ble_uuid_u16(ctxt->chr->uuid);
+    if (uuid16 == 0x2A50) return os_mbuf_append(ctxt->om, pnp_id_val, sizeof(pnp_id_val)) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    if (uuid16 == 0x2A19) return os_mbuf_append(ctxt->om, &batt_lvl_val, 1) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    return 0;
+}
 static const struct ble_gatt_svc_def gatt_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -436,6 +447,25 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
                     { 0 }
                 }
             },
+            { 0 }
+        }
+    },
+            { 0 }
+        }
+    },
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = BLE_UUID16_DECLARE(0x180A),
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            { .uuid = BLE_UUID16_DECLARE(0x2A50), .access_cb = dev_info_access, .flags = BLE_GATT_CHR_F_READ },
+            { 0 }
+        }
+    },
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = BLE_UUID16_DECLARE(0x180F),
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            { .uuid = BLE_UUID16_DECLARE(0x2A19), .access_cb = dev_info_access, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY },
             { 0 }
         }
     },
@@ -794,6 +824,7 @@ void app_main(void) {
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
+    ble_store_config_init();
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_gatts_count_cfg(gatt_svcs);
