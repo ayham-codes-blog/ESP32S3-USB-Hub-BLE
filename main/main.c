@@ -574,15 +574,11 @@ static void processUsbKeyboard(uint8_t modifier, const uint8_t *keycode) {
         for (int j = 0; j < 6; j++) {
             if (prevKeys[j] == code) { wasHeld = true; break; }
         }
-                if (!wasHeld) {
+        if (!wasHeld) {
             if (ctrl && alt && code == 0x29) menuReturnRequested = true;
-            if (code == 0x47) { screenToggleRequested = true; kbLedState ^= 0x04; }
-            if (code == 0x53) kbLedState ^= 0x01; // Num Lock LED
-            if (code == 0x39) kbLedState ^= 0x02; // Caps Lock LED
-            if ((code == 0x47 || code == 0x53 || code == 0x39) && kb_dev_handle != NULL) {
-                hid_class_request_set_report(kb_dev_handle, HID_REPORT_TYPE_OUTPUT, 0, &kbLedState, 1);
-            }
+            if (code == 0x47) screenToggleRequested = true;
         }
+    }
     memcpy(prevKeys, keycode, 6);
 
     usbMod = modifier;
@@ -591,8 +587,7 @@ static void processUsbKeyboard(uint8_t modifier, const uint8_t *keycode) {
     for (int i = 0; i < 6; i++) {
         if (keycode[i] != 0 && keycode[i] != 0x47) usbKeys[out++] = keycode[i];
     }
-        sendMergedKeyboardBle();
-}
+    sendMergedKeyboardBle();
 }
 
 static void processUsbMouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
@@ -614,14 +609,22 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
     if (event == HID_HOST_INTERFACE_EVENT_INPUT_REPORT) {
         hid_host_device_get_raw_input_report_data(hid_device_handle, data, sizeof(data), &len);
         if (params.proto == HID_PROTOCOL_KEYBOARD || len == 8) {
-            kb_dev_handle = hid_device_handle;
             if (len >= 8) processUsbKeyboard(data[0], &data[2]);
         } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
-            int8_t wheel = (len >= 4) ? (int8_t)data[3] : 0;
-            processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], wheel);
+            if (len == 4) {
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
+            } else if (len == 5) {
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[4]);
+            } else if (len == 6) {
+                // Smooth 1:1 X (data[1]) & Y (data[3]) + working scroll wheel byte (data[5])
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[3], (int8_t)data[5]);
+            } else if (len >= 7) {
+                processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[4], (int8_t)data[6]);
+            } else {
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
+            }
         }
     } else if (event == HID_HOST_INTERFACE_EVENT_DISCONNECTED) {
-        if (hid_device_handle == kb_dev_handle) kb_dev_handle = NULL;
         hid_host_device_close(hid_device_handle);
     }
 }
@@ -633,12 +636,10 @@ static void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
         if (hid_host_device_open(hid_device_handle, &cfg) == ESP_OK) {
             hid_host_dev_params_t params;
             if (hid_host_device_get_params(hid_device_handle, &params) == ESP_OK) {
-                if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE) {
+                // Force Boot Protocol ONLY on keyboard (never on mouse, so scroll wheel stays active!)
+                if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE && params.proto == HID_PROTOCOL_KEYBOARD) {
                     hid_class_request_set_protocol(hid_device_handle, HID_REPORT_PROTOCOL_BOOT);
-                    if (params.proto == HID_PROTOCOL_KEYBOARD) {
-                        kb_dev_handle = hid_device_handle;
-                        hid_class_request_set_idle(hid_device_handle, 0, 0);
-                    }
+                    hid_class_request_set_idle(hid_device_handle, 0, 0);
                 }
             }
             hid_host_device_start(hid_device_handle);
