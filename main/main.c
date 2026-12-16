@@ -77,10 +77,14 @@ static bool lastUsbActive = false;
 static volatile bool bleConnected = false;
 static bool lastBleConn = false;
 static uint16_t bleConnHandle = BLE_HS_CONN_HANDLE_NONE;
+#include "nvs.h"
+
 static uint16_t kbInputHandle = 0;
 static uint16_t mouseInputHandle = 0;
+static uint16_t consumerInputHandle = 0;
 static bool kbNotifyEnabled = false;
 static bool mouseNotifyEnabled = false;
+static bool consumerNotifyEnabled = false;
 
 static bool screenSleeping = false;
 static bool manualWake = false;
@@ -95,6 +99,35 @@ static uint8_t padKeys[6] = {0};
 static uint8_t lastSentKbReport[8] = {0};
 static uint8_t prevKeys[6] = {0};
 static uint8_t prevMouseButtons = 0;
+
+static hid_host_device_handle_t kb_dev_handle = NULL;
+static uint8_t kbLedState = 0;
+static volatile bool ledUpdatePending = false;
+
+static void save_hub_bond_to_nvs(void) {
+    struct ble_store_value_sec peer_sec;
+    struct ble_store_key_sec key_sec = {0};
+    if (ble_store_read_peer_sec(&key_sec, &peer_sec) == 0) {
+        nvs_handle_t h;
+        if (nvs_open("hub_ble_ns", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_set_blob(h, "peer_sec", &peer_sec, sizeof(peer_sec));
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+}
+
+static void restore_hub_bond_from_nvs(void) {
+    nvs_handle_t h;
+    if (nvs_open("hub_ble_ns", NVS_READONLY, &h) == ESP_OK) {
+        struct ble_store_value_sec peer_sec;
+        size_t sz = sizeof(peer_sec);
+        if (nvs_get_blob(h, "peer_sec", &peer_sec, &sz) == ESP_OK && sz == sizeof(peer_sec)) {
+            ble_store_write_peer_sec(&peer_sec);
+        }
+        nvs_close(h);
+    }
+}
 
 static uint32_t now_ms(void) {
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
@@ -379,12 +412,19 @@ static const uint8_t hid_report_map[] = {
     0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
     0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
     0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
-    0xC0, 0xC0
+    0xC0, 0xC0,
+    // Consumer Control (Report ID 3 -> Android Home Screen on Middle Wheel Click)
+    0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01,
+    0x85, 0x03,
+    0x19, 0x00, 0x2A, 0x3C, 0x02, 0x15, 0x00, 0x26, 0x3C, 0x02,
+    0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
+    0xC0
 };
 
 static const uint8_t hid_info_val[4] = { 0x11, 0x01, 0x00, 0x03 };
 static const uint8_t rep_ref_kb[2]   = { 0x01, 0x01 };
 static const uint8_t rep_ref_ms[2]   = { 0x02, 0x01 };
+static const uint8_t rep_ref_cs[2]   = { 0x03, 0x01 };
 static uint8_t hid_proto_mode = 1;
 static uint8_t hid_ctrl_point = 0;
 
@@ -467,6 +507,15 @@ static const struct ble_gatt_svc_def gatt_svcs[] = {
         }
     },
     { 0 }
+            {
+                .uuid = BLE_UUID16_DECLARE(0x2A4D), .access_cb = gatt_chr_access,
+                .val_handle = &consumerInputHandle, .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
+                .descriptors = (struct ble_gatt_dsc_def[]) {
+                    { .uuid = BLE_UUID16_DECLARE(0x2908), .att_flags = BLE_ATT_F_READ, .access_cb = gatt_dsc_access, .arg = (void *)rep_ref_cs },
+                    { 0 }
+                }
+            },
+            { 0 }
 };
 static void sendMergedKeyboardBle(void) {
     if (!bleConnected || !kbNotifyEnabled || bleConnHandle == BLE_HS_CONN_HANDLE_NONE) return;
@@ -485,9 +534,23 @@ static void sendMergedKeyboardBle(void) {
     if (om) ble_gatts_notify_custom(bleConnHandle, kbInputHandle, om);
 }
 
+static void sendHomeBle(bool pressed) {
+    if (!bleConnected || !consumerNotifyEnabled || bleConnHandle == BLE_HS_CONN_HANDLE_NONE) return;
+    uint16_t usage = pressed ? 0x0223 : 0x0000; // 0x0223 = AC Home
+    uint8_t rep[2] = { (uint8_t)(usage & 0xFF), (uint8_t)(usage >> 8) };
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(rep, 2);
+    if (om) ble_gatts_notify_custom(bleConnHandle, consumerInputHandle, om);
+}
+
 static void sendMouseBle(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
     if (!bleConnected || !mouseNotifyEnabled || bleConnHandle == BLE_HS_CONN_HANDLE_NONE) return;
-    uint8_t rep[4] = { buttons & 0x07, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel };
+    static bool prevWheelBtn = false;
+    bool wheelBtn = (buttons & 0x04) != 0;
+    if (wheelBtn != prevWheelBtn) {
+        prevWheelBtn = wheelBtn;
+        sendHomeBle(wheelBtn);
+    }
+    uint8_t rep[4] = { buttons & 0x03, (uint8_t)dx, (uint8_t)dy, (uint8_t)wheel };
     struct os_mbuf *om = ble_hs_mbuf_from_flat(rep, 4);
     if (om) ble_gatts_notify_custom(bleConnHandle, mouseInputHandle, om);
 }
@@ -511,9 +574,15 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
             bleConnHandle = BLE_HS_CONN_HANDLE_NONE;
             ble_start_adv();
             break;
-        case BLE_GAP_EVENT_SUBSCRIBE:
+         case BLE_GAP_EVENT_SUBSCRIBE:
             if (event->subscribe.attr_handle == kbInputHandle) kbNotifyEnabled = event->subscribe.cur_notify;
             if (event->subscribe.attr_handle == mouseInputHandle) mouseNotifyEnabled = event->subscribe.cur_notify;
+            if (event->subscribe.attr_handle == consumerInputHandle) consumerNotifyEnabled = event->subscribe.cur_notify;
+            break;
+        case BLE_GAP_EVENT_ENC_CHANGE:
+            if (event->enc_change.status == 0) {
+                save_hub_bond_to_nvs();
+            }
             break;
                 case BLE_GAP_EVENT_ADV_COMPLETE:
             ble_start_adv();
@@ -553,6 +622,7 @@ static void ble_start_adv(void) {
 
 static void ble_on_sync(void) {
     ble_hs_util_ensure_addr(0);
+    restore_hub_bond_from_nvs();
     ble_start_adv();
 }
 
@@ -576,7 +646,9 @@ static void processUsbKeyboard(uint8_t modifier, const uint8_t *keycode) {
         }
         if (!wasHeld) {
             if (ctrl && alt && code == 0x29) menuReturnRequested = true;
-            if (code == 0x47) screenToggleRequested = true;
+            if (code == 0x47) { screenToggleRequested = true; kbLedState ^= 0x04; ledUpdatePending = true; }
+            if (code == 0x53) { kbLedState ^= 0x01; ledUpdatePending = true; }
+            if (code == 0x39) { kbLedState ^= 0x02; ledUpdatePending = true; }
         }
     }
     memcpy(prevKeys, keycode, 6);
@@ -607,26 +679,24 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
     hid_host_device_get_params(hid_device_handle, &params);
 
     if (event == HID_HOST_INTERFACE_EVENT_INPUT_REPORT) {
+        if (event == HID_HOST_INTERFACE_EVENT_INPUT_REPORT) {
         hid_host_device_get_raw_input_report_data(hid_device_handle, data, sizeof(data), &len);
         if (params.proto == HID_PROTOCOL_KEYBOARD || len == 8) {
+            kb_dev_handle = hid_device_handle;
             if (len >= 8) processUsbKeyboard(data[0], &data[2]);
         } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
             if (len == 4) {
                 processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
             } else if (len == 5) {
-                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[4]);
-            } else if (len == 6) {
-                // Smooth 1:1 X (data[1]) & Y (data[3]) + working scroll wheel byte (data[5])
-                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[3], (int8_t)data[5]);
-            } else if (len >= 7) {
-                processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[4], (int8_t)data[6]);
+                processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[3], (int8_t)data[4]);
             } else {
-                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
+                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (len >= 6) ? (int8_t)data[5] : 0);
             }
         }
     } else if (event == HID_HOST_INTERFACE_EVENT_DISCONNECTED) {
+        if (hid_device_handle == kb_dev_handle) kb_dev_handle = NULL;
         hid_host_device_close(hid_device_handle);
-    }
+        }
 }
 
 static void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
@@ -855,6 +925,9 @@ if (screenToggleRequested) { screenToggleRequested = false; toggleScreenManual()
 if (bleConnected != lastBleConn || usbActive != lastUsbActive) {
 manualWake = false;
 drawStatusScreen(false);
+if (ledUpdatePending && kb_dev_handle != NULL) {
+ledUpdatePending = false;
+hid_class_request_set_report(kb_dev_handle, HID_REPORT_TYPE_OUTPUT, 0, &kbLedState, 1);
 }
 if (!screenSleeping && !manualWake && (now_ms() - wakeTimerMs > 3000)) {
 screenSleeping = true;
