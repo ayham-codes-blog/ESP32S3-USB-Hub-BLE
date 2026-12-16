@@ -26,7 +26,6 @@
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 
-static const char *TAG = "USB_HUB_BLE";
 
 // ILI9341 Pins (CS-less, SPI_MODE 0, Landscape Rotation 3)
 #define LCD_PIN_MOSI 12
@@ -714,11 +713,19 @@ static bool trySegaPoll(void) {
         btnX = !gpio_get_level(PIN_PSX_ATT); mode = !gpio_get_level(PIN_PSX_CLK);
     }
 
-    uint16_t m = 0;
-    if (up1) m |= BTN_UP; if (down1) m |= BTN_DOWN; if (left1) m |= BTN_LEFT; if (right1) m |= BTN_RIGHT;
-    if (btnA) m |= BTN_CROSS; if (btnB) m |= BTN_CIRCLE; if (btnC) m |= BTN_SQUARE;
-    if (btnX) m |= BTN_TRIANGLE; if (btnY) m |= BTN_L1; if (btnZ) m |= BTN_R1;
-    if (start) m |= BTN_START; if (mode) m |= BTN_SELECT;
+        uint16_t m = 0;
+    if (up1) m |= BTN_UP;
+    if (down1) m |= BTN_DOWN;
+    if (left1) m |= BTN_LEFT;
+    if (right1) m |= BTN_RIGHT;
+    if (btnA) m |= BTN_CROSS;
+    if (btnB) m |= BTN_CIRCLE;
+    if (btnC) m |= BTN_SQUARE;
+    if (btnX) m |= BTN_TRIANGLE;
+    if (btnY) m |= BTN_L1;
+    if (btnZ) m |= BTN_R1;
+    if (start) m |= BTN_START;
+    if (mode) m |= BTN_SELECT;
     btnCurr = m;
     return true;
 }
