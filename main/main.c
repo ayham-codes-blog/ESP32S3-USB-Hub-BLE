@@ -258,8 +258,6 @@ static void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t 
     lcd_set_window(x, y, x + w - 1, y + h - 1);
     lcd_data((uint8_t *)charBuf, w * h * 2);
 }
-    lcd_fill_rect(x + 5 * scale, y, scale, 7 * scale, bg);
-}
 
 static void lcd_draw_str(uint16_t x, uint16_t y, const char *s, uint16_t fg, uint16_t bg, uint8_t scale) {
     while (*s) {
