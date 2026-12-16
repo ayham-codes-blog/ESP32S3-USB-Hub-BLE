@@ -560,6 +560,8 @@ static void nimble_host_task(void *param) {
     nimble_port_run();
     nimble_port_freertos_deinit();
 }
+static hid_host_device_handle_t kb_dev_handle = NULL;
+static uint8_t kbLedState = 0;
 static void processUsbKeyboard(uint8_t modifier, const uint8_t *keycode) {
     usbActive = true;
     bool ctrl = (modifier & 0x11) != 0;
@@ -572,11 +574,15 @@ static void processUsbKeyboard(uint8_t modifier, const uint8_t *keycode) {
         for (int j = 0; j < 6; j++) {
             if (prevKeys[j] == code) { wasHeld = true; break; }
         }
-        if (!wasHeld) {
+                if (!wasHeld) {
             if (ctrl && alt && code == 0x29) menuReturnRequested = true;
-            if (code == 0x47) screenToggleRequested = true;
+            if (code == 0x47) { screenToggleRequested = true; kbLedState ^= 0x04; }
+            if (code == 0x53) kbLedState ^= 0x01; // Num Lock LED
+            if (code == 0x39) kbLedState ^= 0x02; // Caps Lock LED
+            if ((code == 0x47 || code == 0x53 || code == 0x39) && kb_dev_handle != NULL) {
+                hid_class_request_set_report(kb_dev_handle, HID_REPORT_TYPE_OUTPUT, 0, &kbLedState, 1);
+            }
         }
-    }
     memcpy(prevKeys, keycode, 6);
 
     usbMod = modifier;
@@ -595,6 +601,7 @@ static void processUsbMouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel)
         sendMouseBle(buttons, dx, dy, wheel);
     }
 }
+
 
 static void hid_host_interface_callback(hid_host_device_handle_t hid_device_handle,
                                         const hid_host_interface_event_t event, void *arg) {
