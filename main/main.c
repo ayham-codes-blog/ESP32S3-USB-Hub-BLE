@@ -607,19 +607,19 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
         hid_host_device_get_raw_input_report_data(hid_device_handle, data, sizeof(data), &len);
         if (params.sub_class == HID_SUBCLASS_BOOT_INTERFACE && params.proto == HID_PROTOCOL_KEYBOARD && len >= 8) {
             processUsbKeyboard(data[0], &data[2]);
-        } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
-            int8_t wheel = 0;
-            if (len == 4) wheel = (int8_t)data[3];
-            else if (len == 5 || len == 6) wheel = (int8_t)data[4];
-            else if (len >= 7) wheel = (int8_t)data[6];
-            processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], wheel);
-        } else if (len == 8) {
-            processUsbKeyboard(data[0], &data[2]);
-        }
-    } else if (event == HID_HOST_INTERFACE_EVENT_DISCONNECTED) {
-        hid_host_device_close(hid_device_handle);
-    }
-}
+             } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
+         if (len == 4) {
+             processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
+         } else if (len == 5) {
+             processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[3], (int8_t)data[4]);
+         } else if (len == 6) {
+             processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[3], (int8_t)data[5]);
+         } else if (len >= 7) {
+             processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[4], (int8_t)data[6]);
+         } else {
+             processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
+         }
+     }
 
 static void hid_host_device_event(hid_host_device_handle_t hid_device_handle,
                                   const hid_host_driver_event_t event, void *arg) {
