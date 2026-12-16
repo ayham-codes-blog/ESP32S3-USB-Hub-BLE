@@ -103,6 +103,8 @@ static hid_host_device_handle_t volatile mouse_dev_handle = NULL;
 static QueueHandle_t hidDevQueue = NULL;
 static SemaphoreHandle_t bleTxLock = NULL;
 static volatile bool statusDirty = false;
+static uint8_t mouseMod = 0;   // GUI + Enter while middle button is held (Android Home)
+static uint8_t mouseKey = 0;
 static uint8_t kbLedState = 0;
 static volatile bool ledUpdatePending = false;
 
@@ -422,7 +424,7 @@ static void sendMergedKeyboardBle(void) {
     xSemaphoreTake(bleTxLock, portMAX_DELAY);
     if (bleConnected && kbNotifyEnabled && bleConnHandle != BLE_HS_CONN_HANDLE_NONE) {
         uint8_t rep[8] = {0};
-        rep[0] = usbMod | padMod;
+        rep[0] = usbMod | padMod | mouseMod;
         int idx = 2;
         for (int i = 0; i < 6 && idx < 8; i++) {
             if (usbKeys[i] != 0) rep[idx++] = usbKeys[i];
@@ -430,6 +432,7 @@ static void sendMergedKeyboardBle(void) {
         for (int i = 0; i < 6 && idx < 8; i++) {
             if (padKeys[i] != 0) rep[idx++] = padKeys[i];
         }
+        if (mouseKey != 0 && idx < 8) rep[idx++] = mouseKey;
         if (memcmp(rep, lastSentKbReport, 8) != 0) {
             struct os_mbuf *om = ble_hs_mbuf_from_flat(rep, 8);
             if (om && ble_gatts_notify_custom(bleConnHandle, kbInputHandle, om) == 0) {
@@ -481,7 +484,7 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
         case BLE_GAP_EVENT_REPEAT_PAIRING: {
             struct ble_gap_conn_desc desc;
             ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc);
-            ble_store_util_delete_peer(&desc.peer_id_addr);
+  ble_store_util_delete_peer(&desc.peer_id_addr);
             return BLE_GAP_REPEAT_PAIRING_RETRY;
         }
         default:
@@ -551,11 +554,136 @@ static void processUsbKeyboard(uint8_t modifier, const uint8_t *keycode) {
     sendMergedKeyboardBle();
 }
 
-static void processUsbMouse(uint8_t buttons, int8_t dx, int8_t dy, int8_t wheel) {
+// --- Mouse report layout, read from the mouse's own HID report descriptor ---
+typedef struct { uint16_t off; uint8_t size; } hid_field_t;
+typedef struct {
+    bool valid;
+    uint8_t report_id;              // 0 = reports carry no ID byte
+    hid_field_t btn, x, y, wheel;   // bit offsets, counted after the ID byte
+} mouse_layout_t;
+
+static bool parseMouseLayout(const uint8_t *d, size_t n, mouse_layout_t *m) {
+    uint16_t page = 0, usages[16], usageMin = 0;
+    uint8_t rsize = 0, rcount = 0, rid = 0, nUsages = 0;
+    uint16_t bitPos = 0;
+    mouse_layout_t cur = {0};
+
+    for (size_t i = 0; i < n; ) {
+        uint8_t prefix = d[i++];
+        if (prefix == 0xFE) {                       // long item: skip
+            if (i >= n) break;
+            i += 2 + d[i];
+            continue;
+        }
+        uint8_t len = prefix & 0x03;
+        if (len == 3) len = 4;
+        if (i + len > n) break;
+        uint32_t val = 0;
+        for (uint8_t b = 0; b < len; b++) val |= (uint32_t)d[i + b] << (8 * b);
+        i += len;
+
+        switch (prefix & 0xFC) {
+            case 0x04: page = val; break;           // Usage Page
+            case 0x74: rsize = val; break;          // Report Size
+            case 0x94: rcount = val; break;         // Report Count
+            case 0x84:                              // Report ID: start of another report
+                if (cur.x.size && cur.y.size) { cur.valid = true; *m = cur; return true; }
+                rid = val; bitPos = 0; memset(&cur, 0, sizeof(cur));
+                break;
+            case 0x08: if (nUsages < 16) usages[nUsages++] = val; break;   // Usage
+            case 0x18: usageMin = val; break;       // Usage Minimum
+            case 0x80:                              // Input
+                if (!(val & 0x01)) {                // data, not padding
+                    cur.report_id = rid;
+                    if (page == 0x09 && usageMin == 1 && rsize == 1) {
+                        cur.btn.off = bitPos;
+                        cur.btn.size = rcount > 8 ? 8 : rcount;
+                    }
+                    for (int f = 0; page == 0x01 && f < rcount && nUsages; f++) {
+                        uint16_t u = usages[f < nUsages ? f : nUsages - 1];
+                        hid_field_t fld = { (uint16_t)(bitPos + f * rsize), rsize };
+                        if (u == 0x30) cur.x = fld;
+                        if (u == 0x31) cur.y = fld;
+                        if (u == 0x38) cur.wheel = fld;
+                    }
+                }
+                bitPos += rsize * rcount;
+                nUsages = 0; usageMin = 0;
+                break;
+            case 0x90: case 0xB0: case 0xA0: case 0xC0:   // other main items
+                nUsages = 0; usageMin = 0;
+                break;
+            default: break;
+        }
+    }
+    if (cur.x.size && cur.y.size) { cur.valid = true; *m = cur; return true; }
+    return false;
+}
+
+static int32_t hidBits(const uint8_t *p, size_t len, hid_field_t f, bool isSigned) {
+    if (f.size == 0 || f.size > 16 || (size_t)(f.off + f.size + 7) / 8 > len) return 0;
+    uint32_t v = 0;
+    for (int b = 0; b < f.size; b++) {
+        int bit = f.off + b;
+        v |= (uint32_t)((p[bit / 8] >> (bit % 8)) & 1) << b;
+    }
+    if (isSigned && (v & (1UL << (f.size - 1)))) v |= ~((1UL << f.size) - 1);
+    return (int32_t)v;
+}
+
+static mouse_layout_t mouseLayout = {0};
+
+static int8_t take8(int *v) {
+    int step = *v > 127 ? 127 : (*v < -127 ? -127 : *v);
+    *v -= step;
+    return (int8_t)step;
+}
+
+static void processUsbMouse(uint8_t buttons, int dx, int dy, int8_t wheel) {
     usbActive = true;
-    if (buttons != prevMouseButtons || dx != 0 || dy != 0 || wheel != 0) {
-        prevMouseButtons = buttons;
-        sendMouseBle(buttons, dx, dy, wheel);
+
+    bool middle = (buttons & 0x04) != 0;
+    if (middle != (mouseKey != 0)) {
+        mouseMod = middle ? 0x08 : 0;   // Left GUI
+        mouseKey = middle ? 0x28 : 0;   // Enter
+        sendMergedKeyboardBle();
+    }
+    buttons &= 0x03;   // only left and right go out as mouse buttons
+
+    if (buttons == prevMouseButtons && dx == 0 && dy == 0 && wheel == 0) return;
+    prevMouseButtons = buttons;
+
+    // BLE report is 8-bit per axis: split fast movements instead of wrapping
+    for (int n = 0; n < 4; n++) {
+        int8_t sx = take8(&dx);
+        int8_t sy = take8(&dy);
+        sendMouseBle(buttons, sx, sy, wheel);
+        wheel = 0;
+        if (dx == 0 && dy == 0) break;
+    }
+}
+
+static void handleMouseReport(const uint8_t *data, size_t len) {
+    if (mouseLayout.valid) {
+        if (mouseLayout.report_id != 0) {
+            if (len < 2 || data[0] != mouseLayout.report_id) return;
+            data++; len--;
+        }
+        processUsbMouse((uint8_t)hidBits(data, len, mouseLayout.btn, false),
+                        hidBits(data, len, mouseLayout.x, true),
+                        hidBits(data, len, mouseLayout.y, true),
+                        (int8_t)hidBits(data, len, mouseLayout.wheel, true));
+    } else if (len >= 5) {
+        // Fallback: 12-bit X/Y packed in data[1..3]
+        int dx = data[1] | ((data[2] & 0x0F) << 8);
+        int dy = (data[2] >> 4) | (data[3] << 4);
+        if (dx & 0x800) dx -= 0x1000;
+        if (dy & 0x800) dy -= 0x1000;
+        processUsbMouse(data[0], dx, dy, (int8_t)data[4]);
+    } else if (len == 4) {
+        processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
+    } else if (len == 3) {
+        processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
     }
 }
 
@@ -570,15 +698,10 @@ static void hid_host_interface_callback(hid_host_device_handle_t hid_device_hand
         if (hid_host_device_get_raw_input_report_data(hid_device_handle, data, sizeof(data), &len) != ESP_OK) return;
         if (params.proto == HID_PROTOCOL_KEYBOARD) {
             if (len >= 8) processUsbKeyboard(data[0], &data[2]);
-        } else if (params.proto == HID_PROTOCOL_MOUSE && len >= 3) {
-            if (len >= 5) {
-                // Report ID at data[0], Buttons at data[1], X at data[2], Y at data[3], Wheel at data[4]
-                processUsbMouse(data[1], (int8_t)data[2], (int8_t)data[3], (int8_t)data[4]);
-            } else if (len == 4) {
-                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], (int8_t)data[3]);
-            } else {
-                processUsbMouse(data[0], (int8_t)data[1], (int8_t)data[2], 0);
-            }
+        } else if (params.proto == HID_PROTOCOL_MOUSE) {
+            static int rawLogged = 0;   // first few raw reports, for troubleshooting
+            if (rawLogged < 10) { rawLogged++; ESP_LOG_BUFFER_HEX(TAG, data, len); }
+            handleMouseReport(data, len);
         }
     } else if (event == HID_HOST_INTERFACE_EVENT_DISCONNECTED) {
         ESP_LOGI(TAG, "HID device removed (proto %d)", params.proto);
@@ -627,6 +750,18 @@ static void openHidDevice(hid_host_device_handle_t dev) {
         err = hid_class_request_set_protocol(dev, HID_REPORT_PROTOCOL_BOOT);
         if (err != ESP_OK) ESP_LOGW(TAG, "set_protocol: %s", esp_err_to_name(err));
         hid_class_request_set_idle(dev, 0, 0); // some keyboards reject this
+    }
+    if (params.proto == HID_PROTOCOL_MOUSE) {
+        size_t descLen = 0;
+        const uint8_t *desc = hid_host_get_report_descriptor(dev, &descLen);
+        memset(&mouseLayout, 0, sizeof(mouseLayout));
+        if (desc != NULL && parseMouseLayout(desc, descLen, &mouseLayout)) {
+            ESP_LOGI(TAG, "Mouse layout: id=%d btn@%d x@%d/%d y@%d/%d wheel@%d",
+                     mouseLayout.report_id, mouseLayout.btn.off, mouseLayout.x.off, mouseLayout.x.size,
+                     mouseLayout.y.off, mouseLayout.y.size, mouseLayout.wheel.off);
+        } else {
+            ESP_LOGW(TAG, "Mouse layout not parsed, using fallback");
+        }
     }
     err = hid_host_device_start(dev);
     if (err != ESP_OK) {
