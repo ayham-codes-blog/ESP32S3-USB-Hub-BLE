@@ -1,0 +1,30 @@
+name: Build ESP32S3 USB Hub & Pad BLE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build with ESP-IDF
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.3.4
+          target: esp32s3
+          command: |
+            F=$IDF_PATH/components/bt/host/nimble/nimble/nimble/host/store/config/src/ble_store_nvs.c
+            sed -i 's/"nimble_bond"/"nimble_hub"/g' $F
+            grep -q '"nimble_hub"' $F
+            idf.py build
+
+      - name: Upload Firmware Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ESP32S3-USB-Hub-BLE
+          path: build/ESP32S3-USB-Hub-BLE.bin
