@@ -28,6 +28,15 @@ jobs:
           idf.py set-target esp32s3
           idf.py build
 
+      - name: Check image fits the usb-hid slot (0xB0000 = 720896 bytes)
+        run: |
+          SIZE=$(stat -c%s build/ESP32S3-USB-Hub-BLE.bin)
+          echo "ESP32S3-USB-Hub-BLE.bin = $SIZE bytes (slot 720896, free $((720896 - SIZE)))"
+          if [ "$SIZE" -gt 720896 ]; then
+            echo "::error::Image is larger than the usb-hid partition - do NOT flash it at 0x5A0000"
+            exit 1
+          fi
+
       - name: Upload Firmware Artifact
         uses: actions/upload-artifact@v4
         with:
