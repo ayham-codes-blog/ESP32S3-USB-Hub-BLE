@@ -972,10 +972,11 @@ static void syncPadKeys(uint32_t mask) {
 }
 
 void app_main(void) {
+    /* The "nvs" partition is shared with the other firmwares (Boot Menu pairing, MediaBox settings):
+     * never erase it, even when it reports an error. */
     esp_err_t ret = nvs_flash_init();
-    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvs_flash_erase();
-        nvs_flash_init();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "shared NVS not usable (%s): continuing without erasing it", esp_err_to_name(ret));
     }
 
     uint8_t bleMac[6] = {0x02, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E};
